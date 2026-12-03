@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Criador de Figurinhas</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --txt:#1c1e21; --mut:#666; --acc:#1faa59; --bd:#dfe2e6; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#121417; --card:#1d2024; --txt:#eceff1; --mut:#9aa0a6; --bd:#32363b; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+         background:var(--bg); color:var(--txt); }
+  main { max-width:520px; margin:0 auto; padding:20px 16px 40px; }
+  h1 { font-size:1.4rem; margin:0 0 4px; }
+  p.sub { color:var(--mut); margin:0 0 18px; font-size:.95rem; }
+  .card { background:var(--card); border:1px solid var(--bd); border-radius:14px; padding:16px; margin-bottom:14px; }
+  label { display:block; font-size:.85rem; color:var(--mut); margin-bottom:4px; }
+  input[type=file] { width:100%; }
+  .row { display:flex; gap:12px; margin-top:12px; }
+  .row > div { flex:1; }
+  input[type=number] { width:100%; padding:10px; border-radius:8px; border:1px solid var(--bd);
+                       background:var(--bg); color:var(--txt); font-size:1rem; }
+  button { width:100%; padding:13px; border:0; border-radius:10px; background:var(--acc); color:#fff;
+           font-size:1rem; font-weight:600; cursor:pointer; margin-top:14px; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  button.sec { background:transparent; color:var(--txt); border:1px solid var(--bd); margin-top:8px; }
+  progress { width:100%; height:10px; margin-top:12px; }
+  #status { font-size:.9rem; color:var(--mut); margin-top:8px; min-height:1.2em; }
+  #preview { display:none; text-align:center; }
+  #preview img { width:256px; height:256px; max-width:100%; border-radius:12px;
+                 background:repeating-conic-gradient(#8883 0% 25%, transparent 0% 50%) 50%/16px 16px; }
+  .dica { font-size:.85rem; color:var(--mut); line-height:1.45; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Criador de Figurinhas</h1>
+  <p class="sub">Transforme um vídeo ou GIF em figurinha animada do WhatsApp. Tudo acontece no seu aparelho: o vídeo não é enviado para nenhum servidor.</p>
+
+  <div class="card">
+    <label for="arquivo">Vídeo ou GIF</label>
+    <input id="arquivo" type="file" accept="video/*,image/gif">
+    <div class="row">
+      <div><label for="inicio">Início (s)</label><input id="inicio" type="number" min="0" step="0.5" value="0"></div>
+      <div><label for="duracao">Duração (s, máx 6)</label><input id="duracao" type="number" min="1" max="6" step="0.5" value="6"></div>
+    </div>
+    <button id="converter" disabled>Carregando conversor...</button>
+    <progress id="barra" value="0" max="100" hidden></progress>
+    <div id="status"></div>
+  </div>
+
+  <div class="card" id="preview">
+    <img id="img" alt="Prévia da figurinha">
+    <div id="info" class="dica" style="margin:10px 0 0"></div>
+    <button id="baixar">Baixar figurinha (.webp)</button>
+    <button id="compartilhar" class="sec" hidden>Compartilhar</button>
+  </div>
+
+  <div class="card dica">
+    <b>Como colocar no WhatsApp:</b> baixe o arquivo e importe no app <b>Sticker Maker</b> (iPhone/Android) para criar o pacote e adicionar ao WhatsApp.
+    O WhatsApp não toca áudio em figurinhas; se quiser som, envie o áudio logo depois.<br><br>
+    A primeira conversão baixa o conversor (~30 MB) e pode demorar um pouco. Prefira vídeos curtos.
+  </div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/umd/ffmpeg.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.1/dist/umd/index.js"></script>
+<script>
+const LIMITE_KB = 500;
+const $ = id => document.getElementById(id);
+const btn = $('converter'), barra = $('barra'), status = $('status');
+const ffmpeg = new FFmpegWASM.FFmpeg();
+const { fetchFile, toBlobURL } = FFmpegUtil;
+let pronto = false, blobAtual = null, nomeSaida = 'figurinha.webp';
+
+const setStatus = t => status.textContent = t;
+
+async function carregar() {
+  const core = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/umd';
+  const lib  = 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/umd';
+  setStatus('Baixando o conversor, aguarde...');
+  const coreURL = await toBlobURL(`${core}/ffmpeg-core.js`, 'text/javascript');
+  const wasmURL = await toBlobURL(`${core}/ffmpeg-core.wasm`, 'application/wasm');
+  try {
+    const classWorkerURL = await toBlobURL(`${lib}/814.ffmpeg.js`, 'text/javascript');
+    await ffmpeg.load({ coreURL, wasmURL, classWorkerURL });
+  } catch (e) {
+    await ffmpeg.load({ coreURL, wasmURL });
+  }
+  ffmpeg.on('progress', ({ progress }) => {
+    if (progress >= 0 && progress <= 1) barra.value = Math.round(progress * 100);
+  });
+  pronto = true;
+  btn.textContent = 'Criar figurinha';
+  btn.disabled = !$('arquivo').files.length;
+  setStatus($('arquivo').files.length ? '' : 'Escolha um vídeo ou GIF.');
+}
+
+$('arquivo').addEventListener('change', () => { btn.disabled = !(pronto && $('arquivo').files.length); });
+
+async function converter(entrada, ini, dur, fps, q) {
+  const filtro = `fps=${fps},scale=512:512:force_original_aspect_ratio=decrease:flags=lanczos,` +
+                 `pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=yuva420p`;
+  await ffmpeg.exec(['-ss', String(ini), '-t', String(dur), '-i', entrada, '-vf', filtro,
+    '-an', '-c:v', 'libwebp', '-lossless', '0', '-q:v', String(q),
+    '-compression_level', '4', '-loop', '0', '-y', 'saida.webp']);
+  return await ffmpeg.readFile('saida.webp');
+}
+
+btn.addEventListener('click', async () => {
+  const f = $('arquivo').files[0];
+  if (!f) return;
+  const ini = Math.max(0, parseFloat($('inicio').value) || 0);
+  const dur = Math.min(6, Math.max(1, parseFloat($('duracao').value) || 6));
+  btn.disabled = true; barra.hidden = false; $('preview').style.display = 'none';
+
+  try {
+    const ext = (f.name.split('.').pop() || 'mp4').toLowerCase();
+    const entrada = `entrada.${ext}`;
+    await ffmpeg.writeFile(entrada, await fetchFile(f));
+
+    const tentativas = [[15,60],[12,45],[10,35],[8,25],[8,15]];
+    let resultado = null, usado = null;
+    for (let i = 0; i < tentativas.length; i++) {
+      const [fps, q] = tentativas[i];
+      barra.value = 0;
+      setStatus(`Convertendo (tentativa ${i + 1} de ${tentativas.length})...`);
+      const dados = await converter(entrada, ini, dur, fps, q);
+      resultado = dados; usado = { fps, q };
+      if (dados.byteLength / 1024 <= LIMITE_KB) break;
+    }
+
+    const kb = resultado.byteLength / 1024;
+    blobAtual = new Blob([resultado.buffer], { type: 'image/webp' });
+    nomeSaida = f.name.replace(/\.[^.]+$/, '') + '.webp';
+    $('img').src = URL.createObjectURL(blobAtual);
+    $('info').textContent = `${kb.toFixed(0)} KB · ${usado.fps} fps` +
+      (kb > LIMITE_KB ? ' · acima de 500 KB: o WhatsApp pode recusar. Tente reduzir a duração.' : ' · dentro do limite do WhatsApp');
+    $('preview').style.display = 'block';
+    setStatus('Pronto!');
+    await ffmpeg.deleteFile(entrada).catch(() => {});
+  } catch (e) {
+    console.error(e);
+    setStatus('Erro na conversão: ' + (e.message || e) + '. Tente um vídeo menor ou outro navegador.');
+  } finally {
+    btn.disabled = false; barra.hidden = true;
+  }
+});
+
+$('baixar').addEventListener('click', () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blobAtual); a.download = nomeSaida; a.click();
+});
+
+const compartilhar = $('compartilhar');
+if (navigator.canShare && navigator.canShare({ files: [new File([''], 'a.webp', { type: 'image/webp' })] })) {
+  compartilhar.hidden = false;
+  compartilhar.addEventListener('click', () => {
+    const file = new File([blobAtual], nomeSaida, { type: 'image/webp' });
+    navigator.share({ files: [file] }).catch(() => {});
+  });
+}
+
+carregar().catch(e => {
+  console.error(e);
+  setStatus('Não consegui carregar o conversor. Verifique a internet e recarregue a página.');
+  btn.textContent = 'Indisponível';
+});
+</script>
+</body>
+</html>
