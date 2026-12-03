@@ -71,7 +71,7 @@
 const LIMITE_KB = 500;
 const $ = id => document.getElementById(id);
 const btn = $('converter'), barra = $('barra'), status = $('status');
-const ffmpeg = new FFmpegWASM.FFmpeg();
+let ffmpeg = new FFmpegWASM.FFmpeg();
 const { fetchFile, toBlobURL } = FFmpegUtil;
 let pronto = false, blobAtual = null, nomeSaida = 'figurinha.webp';
 
@@ -80,27 +80,40 @@ const setStatus = t => status.textContent = t;
 async function carregar() {
   const core = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/umd';
   const lib  = 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/umd';
-  let etapa = 'início';
+  const candidatos = [
+    'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/umd',
+    'https://unpkg.com/@ffmpeg/core@0.12.6/dist/umd',
+    'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/esm',
+    'https://unpkg.com/@ffmpeg/core@0.12.6/dist/esm',
+  ];
+  let classWorkerURL;
   try {
-    etapa = 'baixar ffmpeg-core.js';
-    setStatus('Baixando o conversor (1/3)...');
-    const coreURL = await toBlobURL(`${core}/ffmpeg-core.js`, 'text/javascript');
-    etapa = 'baixar ffmpeg-core.wasm (~30 MB)';
-    setStatus('Baixando o conversor (2/3)... pode levar um minuto');
-    const wasmURL = await toBlobURL(`${core}/ffmpeg-core.wasm`, 'application/wasm');
-    etapa = 'baixar o worker (814.ffmpeg.js)';
-    setStatus('Preparando o conversor (3/3)...');
-    let classWorkerURL;
-    try {
-      classWorkerURL = await toBlobURL(`${lib}/814.ffmpeg.js`, 'text/javascript');
-    } catch (e) {
-      console.warn('worker não baixou, tentando sem ele', e);
-    }
-    etapa = 'iniciar o ffmpeg';
-    await ffmpeg.load(classWorkerURL ? { coreURL, wasmURL, classWorkerURL } : { coreURL, wasmURL });
+    classWorkerURL = await toBlobURL(`${lib}/814.ffmpeg.js`, 'text/javascript');
   } catch (e) {
-    throw new Error(`falhou ao ${etapa}: ${e && e.message ? e.message : e}`);
+    console.warn('worker não baixou', e);
   }
+  const erros = [];
+  let ok = false;
+  for (let i = 0; i < candidatos.length && !ok; i++) {
+    const base = candidatos[i];
+    const nome = base.replace('https://', '').split('/')[0] + ' ' + base.split('/').pop();
+    // com worker em blob e, se falhar, sem ele
+    for (const usarWorker of (classWorkerURL ? [true, false] : [false])) {
+      try {
+        setStatus(`Carregando conversor (opção ${i + 1} de ${candidatos.length})...`);
+        ffmpeg = new FFmpegWASM.FFmpeg();
+        const coreURL = await toBlobURL(`${base}/ffmpeg-core.js`, 'text/javascript');
+        const wasmURL = await toBlobURL(`${base}/ffmpeg-core.wasm`, 'application/wasm');
+        await ffmpeg.load(usarWorker ? { coreURL, wasmURL, classWorkerURL } : { coreURL, wasmURL });
+        ok = true;
+        break;
+      } catch (e) {
+        erros.push(`${nome}${usarWorker ? '' : ' (sem worker)'}: ${e && e.message ? e.message : e}`);
+        console.warn(erros[erros.length - 1]);
+      }
+    }
+  }
+  if (!ok) throw new Error(erros.join(' | '));
   ffmpeg.on('progress', ({ progress }) => {
     if (progress >= 0 && progress <= 1) barra.value = Math.round(progress * 100);
   });
